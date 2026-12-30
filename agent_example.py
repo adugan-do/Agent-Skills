@@ -241,9 +241,9 @@ When you receive function results, analyze them and either:
                 "Authorization": f"Bearer {self.api_key}"
             }
             data = {
-                "model": "llama3.3-70b-instruct",
+                "model": "openai-gpt-oss-120b",
                 "messages": self.messages,
-                "max_tokens": 1000,
+                "max_completion_tokens": 2000,
                 "temperature": 0.7
             }
             
