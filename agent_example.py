@@ -179,19 +179,29 @@ WORKFLOW:
 
 CRITICAL: Only make ONE function call per response. Wait for the function result before making another call.
 
-To call a function, respond with ONLY this JSON (nothing else):
-{{"function_call": {{"name": "function_name", "arguments": {{...}}}}}}
-
-Available functions:
-- activate_skill: {{"skill_name": "string"}}
-- execute_skill: {{"skill_name": "string", "action": "string", "params": {{}}}}
-
 {skills}
 
 When you receive function results, analyze them and either:
 - Call another function if needed (ONE function only)
 - Provide final answer with the actual results/data"""
     
+    TOOLS = [
+        {"type": "function", "function": {
+            "name": "activate_skill",
+            "description": "Load the instructions for a skill.",
+            "parameters": {"type": "object",
+                           "properties": {"skill_name": {"type": "string"}},
+                           "required": ["skill_name"]}}},
+        {"type": "function", "function": {
+            "name": "execute_skill",
+            "description": "Run an action from a skill.",
+            "parameters": {"type": "object",
+                           "properties": {"skill_name": {"type": "string"},
+                                          "action": {"type": "string"},
+                                          "params": {"type": "object"}},
+                           "required": ["skill_name", "action", "params"]}}},
+    ]
+
     def __init__(self, skills: SkillsManager, api_key: str):
         self.skills = skills
         self.api_url = "https://inference.do-ai.run/v1/chat/completions"
@@ -214,26 +224,35 @@ When you receive function results, analyze them and either:
             print(f"[Turn {turn + 1}]")
             
             # Call LLM
-            response = self._call_llm()
-            print(f"💭 LLM: {response}\n")
-            
-            # Check for function call
-            func = self._parse_function(response)
-            if func:
-                # Execute the function
-                result = self._execute(func)
-                
-                # Add assistant response and function result to conversation
-                self.messages.append({"role": "assistant", "content": response})
-                self.messages.append({"role": "user", "content": f"Function result: {json.dumps(result)}"})
-            else:
+            message = self._call_llm()
+            calls = message.get("tool_calls")
+
+            if not calls:
                 # No function call, this is the final response
+                response = (message.get("content") or "").strip()
+                print(f"💭 LLM: {response}\n")
                 print(f"AGENT: {response}\n")
                 return response
-        
+
+            # Add the model's tool request, then one result per call
+            self.messages.append({"role": "assistant",
+                                  "content": message.get("content") or "",
+                                  "tool_calls": calls})
+            for call in calls:
+                try:
+                    func = {"name": call["function"]["name"],
+                            "arguments": json.loads(call["function"]["arguments"] or "{}")}
+                    print(f"💭 LLM: {json.dumps({'function_call': func})}\n")
+                    result = self._execute(func)
+                except Exception as e:
+                    result = {"error": str(e)}
+                self.messages.append({"role": "tool",
+                                      "tool_call_id": call["id"],
+                                      "content": json.dumps(result)})
+
         return "Max iterations reached. Please try again."
     
-    def _call_llm(self) -> str:
+    def _call_llm(self) -> Dict:
         """HTTP POST to DigitalOcean Serverless Inference API."""
         try:
             headers = {
@@ -243,42 +262,16 @@ When you receive function results, analyze them and either:
             data = {
                 "model": "openai-gpt-oss-120b",
                 "messages": self.messages,
+                "tools": self.TOOLS,
                 "max_completion_tokens": 2000,
                 "temperature": 0.7
             }
             
             resp = requests.post(self.api_url, headers=headers, json=data, timeout=30)
             resp.raise_for_status()
-            return resp.json()['choices'][0]['message']['content'].strip()
+            return resp.json()['choices'][0]['message']
         except Exception as e:
-            return f"LLM Error: {e}"
-    
-    def _parse_function(self, text: str) -> Optional[Dict]:
-        """Extract {"function_call": {...}} from response. Only parse if at start."""
-        try:
-            # Only look for function calls at the beginning of the response (first 100 chars)
-            # This avoids parsing example function calls in explanatory text
-            search_text = text[:200].strip()
-            
-            if not search_text.startswith('{'):
-                return None
-            
-            # Find the first complete JSON object
-            start = 0
-            brace_count = 0
-            for i in range(len(text)):
-                if text[i] == '{':
-                    brace_count += 1
-                elif text[i] == '}':
-                    brace_count -= 1
-                    if brace_count == 0:
-                        # Found complete JSON object
-                        json_str = text[start:i+1]
-                        parsed = json.loads(json_str)
-                        return parsed.get('function_call')
-        except:
-            pass
-        return None
+            return {"content": f"LLM Error: {e}"}
     
     def _execute(self, func: Dict) -> Dict:
         """Route function call to appropriate skill method."""
