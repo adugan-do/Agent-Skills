@@ -1,8 +1,8 @@
 """
 Simplified Tool-Based Skills Workflow
 
-Skills are listed in the system prompt (NOT as LLM function tools).
-Agent executes them via internal function routing.
+Skills are listed in the system prompt. The model uses them through two function tools.
+The agent runs each tool call with its internal function routing.
 """
 
 import os
